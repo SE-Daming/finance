@@ -121,6 +121,15 @@ async function readState() {
 /* 键里带上阈值和窗口：改了阈值，旧记录不该再压着新规则不说话 */
 const stateKey = (t) => `${t.code}|${t.window}|${t.dropPct}`;
 
+/* 从环境变量取字符串，顺手去掉首尾空白。
+ *
+ * GitHub Secrets 里贴进去的值很容易带上换行或空格（授权码一般是从网页上选复制的，
+ * 拖一下尾巴就多一个换行）。而 SMTP 对授权码是逐字符比对的，多一个空格就 535，
+ * 报错只说「认证失败」，看不出是空白字符作祟——这种坑能提前挡掉就挡掉。 */
+function envStr(name) {
+  return String(process.env[name] || '').trim();
+}
+
 /* SMTP 主机默认 smtp.qq.com:465（SSL）。用环境变量能改，一是为了本地测试接到假服务器上，
  * 二是哪天换企业邮箱 / 163，不用改代码。SMTP_SECURE=0 表示明文（只有本地测试会这么用）。 */
 function smtpOpts() {
@@ -202,7 +211,7 @@ function esc(s) {
 /* webhook 各家的 JSON 结构互不通用，配错了对方往往回 200 然后静默丢掉，所以按 type 分开拼 */
 async function sendWebhook(cfg, content) {
   const type = (cfg.type || 'generic').toLowerCase();
-  const url = cfg.url || process.env.WEBHOOK_URL;
+  const url = cfg.url || envStr('WEBHOOK_URL');
   if (!url) throw new Error('webhook 开了但没有 url（配置或 WEBHOOK_URL）');
 
   let body;
@@ -273,11 +282,11 @@ if (FLAG('mail-test')) {
   try {
     const r = await sendMail({
       ...smtpOpts(),
-      user: process.env.QQ_SMTP_USER || mail.from,
-      pass: process.env.QQ_SMTP_PASS,
-      from: process.env.QQ_SMTP_USER || mail.from,
+      user: envStr('QQ_SMTP_USER') || mail.from,
+      pass: envStr('QQ_SMTP_PASS'),
+      from: envStr('QQ_SMTP_USER') || mail.from,
       fromName: '理财看板',
-      to: process.env.ALERT_TO || mail.to,
+      to: envStr('ALERT_TO') || mail.to,
       subject: '【理财看板】邮件通道测试',
       text: '收到这封说明 QQ 邮箱通道配好了。\n\n这条不是告警，阈值触发时才会发真实内容。',
       html: '<p>收到这封说明 QQ 邮箱通道配好了。</p><p>这条不是告警，阈值触发时才会发真实内容。</p>',
@@ -407,9 +416,9 @@ if (!fired.length) {
     const sent = [];
 
     if (mail.enabled !== false) {
-      const user = process.env.QQ_SMTP_USER || mail.from;
-      const pass = process.env.QQ_SMTP_PASS;
-      const to = process.env.ALERT_TO || mail.to;
+      const user = envStr('QQ_SMTP_USER') || mail.from;
+      const pass = envStr('QQ_SMTP_PASS');
+      const to = envStr('ALERT_TO') || mail.to;
       if (!user || !pass || !to) {
         console.log('\n⚠ 邮件没发：缺 QQ_SMTP_USER / QQ_SMTP_PASS / ALERT_TO（或者 alerts.json 里的 from / to）');
       } else {
