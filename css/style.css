@@ -14,12 +14,86 @@
 
 * { box-sizing: border-box; margin: 0; padding: 0; }
 
+html { scroll-behavior: smooth; }
+@media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
+
 body {
   background: var(--bg);
   color: var(--text);
   font-family: "PingFang SC", "Microsoft YaHei", "Segoe UI", system-ui, sans-serif;
   min-height: 100vh;
+  /* 内边距挪到 .page 上：body 让出左侧 210px 给固定导航，直接在这里加会算重 */
+  padding: 0;
+}
+
+/* 导航占掉的那一列。用 margin 而不是给 body 加 padding-left，
+ * 是为了让 .topbar / .grid / footer 的 max-width + margin:auto 仍然在这个区域内居中 */
+.page {
+  margin-left: 210px;
   padding: 24px clamp(12px, 4vw, 40px) 40px;
+}
+
+/* ---- 左侧导航 ----
+ * 宽屏固定一列，窄屏（≤1100px）整列隐藏。
+ * 不做汉堡 / 抽屉：这页只有六块，窄屏一路滚下去比多一次点击更省事；而且几张长表的
+ * 吸顶表头是按「视口顶」定位的，顶部再压一条导航会把它挡住。 */
+.sidenav {
+  position: fixed;
+  top: 0;
+  left: 0;
+  bottom: 0;
+  width: 210px;
+  padding: 26px 12px 18px;
+  background: var(--card);
+  border-right: 1px solid var(--card-border);
+  display: flex;
+  flex-direction: column;
+  overflow-y: auto;
+  z-index: 20;
+}
+
+.sidenav-label {
+  font-size: 11px;
+  letter-spacing: 2px;
+  color: var(--text-dim);
+  padding: 0 10px 10px;
+  border-bottom: 1px solid var(--card-border);
+}
+
+.sidenav-list {
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding-top: 10px;
+}
+
+.sidenav-list a {
+  display: block;
+  padding: 9px 10px;
+  border-radius: 8px;
+  color: var(--text-dim);
+  font-size: 13.5px;
+  text-decoration: none;
+  transition: background .15s, color .15s, box-shadow .15s;
+}
+.sidenav-list a:hover { color: var(--text); background: var(--card-soft); }
+
+/* 当前所在区块：左侧一道竖条 + 淡蓝底。只改文字颜色的话，浅色背景下扫不出来 */
+.sidenav-list a.on {
+  color: var(--accent);
+  background: rgba(47, 111, 237, .08);
+  box-shadow: inset 2px 0 0 var(--accent);
+  font-weight: 600;
+}
+
+.sidenav-foot {
+  margin-top: auto;   /* 钉在底部，目录短也撑满整列 */
+  padding: 12px 10px 0;
+  border-top: 1px solid var(--card-border);
+  font-size: 11.5px;
+  line-height: 1.7;
+  color: var(--text-dim);
 }
 
 .topbar {
@@ -63,6 +137,8 @@ body {
   /* grid 子项默认 min-width:auto，会被明细表的 min-width 撑破，这里允许压到更窄 */
   min-width: 0;
   box-shadow: var(--shadow);
+  /* 从左侧导航跳过来时，别让区块顶边贴着视口顶 */
+  scroll-margin-top: 16px;
 }
 
 .card-wide { grid-column: span 2; }
@@ -354,15 +430,16 @@ body {
  *
  * 所以宽屏（横向本来不需要滚）时把 overflow 放开，让 sticky 直接对页面视口生效；
  * 窄屏保留横向滚动，代价是吸顶不生效——两害相权，窄屏能左右滑更重要。
- * 1160px 这个值不是拍的：.grid 上限 1080px，减去卡片左右内边距 36px、加上 .table-wrap
- * 的 -4px 外扩，剩 1052px，刚好容下最宽的持仓明细表（min-width 1044px）。 */
+ * 1380px 这个值不是拍的：.grid 上限 1080px，减去卡片左右内边距 36px、加上 .table-wrap
+ * 的 -4px 外扩，剩 1052px，刚好容下最宽的持仓明细表（min-width 1044px）；
+ * 再加左侧导航占的 210px 和 body 左右内边距 80px，就是 1380。 */
 .table-wrap thead th {
   position: sticky;
   top: 0;
   z-index: 2;
 }
 
-@media (min-width: 1160px) {
+@media (min-width: 1380px) {
   .table-wrap { overflow: visible; }
 }
 
@@ -737,6 +814,12 @@ footer {
   font-size: 12px;
   text-align: center;
   line-height: 1.8;
+}
+
+/* 1100px 以下收掉侧栏。这一档 .page 的 margin 必须一起归零，否则左边会空出一整列 */
+@media (max-width: 1100px) {
+  .sidenav { display: none; }
+  .page { margin-left: 0; }
 }
 
 /* ---- 响应式 ---- */

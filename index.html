@@ -8,95 +8,112 @@
   <!-- 资源后面挂 ?v=：GitHub Pages 的静态文件缓存 10 分钟，改了 CSS 却没改文件名时，
        新 HTML 配上旧 CSS 会把页面搞坏（回撤曲线就因此被画成黑块）。改动 CSS / JS 后
        重新部署时把这里的版本号一起改掉，新 HTML 就会去取新的文件。 -->
-  <link rel="stylesheet" href="css/style.css?v=2026-11-16a">
+  <link rel="stylesheet" href="css/style.css?v=2026-12-05a">
 </head>
 <body>
-  <header class="topbar">
-    <div>
-      <h1>我的理财看板</h1>
-      <p class="subtitle" id="update-time">数据加载中…</p>
-    </div>
-    <button id="refresh-btn" class="ghost-btn" type="button">↻ 刷新</button>
-  </header>
+  <!-- 左侧导航：宽屏固定一列，窄屏（≤1100px）整列隐藏，见 style.css 里的 .sidenav -->
+  <nav class="sidenav" aria-label="页面导航">
+    <p class="sidenav-label">目录</p>
+    <ul class="sidenav-list">
+      <li><a href="#card-holdings" data-target="card-holdings">基金持仓</a></li>
+      <li><a href="#card-dd" data-target="card-dd">区间跌幅 / 涨幅</a></li>
+      <li><a href="#card-index" data-target="card-index">大盘指数</a></li>
+      <li><a href="#card-fx" data-target="card-fx">外汇 · 贵金属</a></li>
+      <li><a href="#card-watch" data-target="card-watch">自选基金</a></li>
+      <li><a href="#card-ledger" data-target="card-ledger">收支记录</a></li>
+    </ul>
+    <p class="sidenav-foot">红涨绿跌<br>数据仅供个人参考</p>
+  </nav>
 
-  <main class="grid">
-    <section class="card card-full" id="card-holdings">
-      <div class="card-head">
-        <h2>基金持仓</h2>
-        <div class="hd-tools">
-          <span class="hd-sync" id="sync-status"></span>
-          <button id="sync-btn" class="ghost-btn" type="button"
-                  title="拉取各基金最新净值，重算区间收益和推算持仓">⇅ 同步净值</button>
+  <div class="page">
+    <header class="topbar">
+      <div>
+        <h1>我的理财看板</h1>
+        <p class="subtitle" id="update-time">数据加载中…</p>
+      </div>
+      <button id="refresh-btn" class="ghost-btn" type="button">↻ 刷新</button>
+    </header>
+
+    <main class="grid">
+      <section class="card card-full" id="card-holdings">
+        <div class="card-head">
+          <h2>基金持仓</h2>
+          <div class="hd-tools">
+            <span class="hd-sync" id="sync-status"></span>
+            <button id="sync-btn" class="ghost-btn" type="button"
+                    title="拉取各基金最新净值，重算区间收益和推算持仓">⇅ 同步净值</button>
+          </div>
         </div>
-      </div>
-      <div class="card-body" data-state="loading"><span class="spinner"></span></div>
-    </section>
+        <div class="card-body" data-state="loading"><span class="spinner"></span></div>
+      </section>
 
-    <section class="card card-full" id="card-dd">
-      <div class="card-head">
-        <h2>区间最大跌幅 / 涨幅</h2>
-        <div class="hd-tools">
-          <label class="dd-field">窗口
-            <select id="dd-window">
-              <option value="7">7 天</option>
-              <option value="30">30 天</option>
-              <option value="60">60 天</option>
-              <option value="90" selected>90 天</option>
-              <option value="180">180 天</option>
-              <option value="240">240 天</option>
-              <option value="360">360 天</option>
-            </select>
-          </label>
-          <label class="dd-field">范围
-            <select id="dd-scope"><option value="all">全部</option></select>
-          </label>
+      <section class="card card-full" id="card-dd">
+        <div class="card-head">
+          <h2>区间最大跌幅 / 涨幅</h2>
+          <div class="hd-tools">
+            <label class="dd-field">窗口
+              <select id="dd-window">
+                <option value="7">7 天</option>
+                <option value="30">30 天</option>
+                <option value="60">60 天</option>
+                <option value="90" selected>90 天</option>
+                <option value="180">180 天</option>
+                <option value="240">240 天</option>
+                <option value="360">360 天</option>
+              </select>
+            </label>
+            <label class="dd-field">范围
+              <select id="dd-scope"><option value="all">全部</option></select>
+            </label>
+          </div>
         </div>
-      </div>
-      <form id="dd-form" class="watch-form">
-        <input id="dd-input" type="text" inputmode="numeric" maxlength="6"
-               placeholder="再加一只：输入 6 位基金代码，如 161725" autocomplete="off">
-        <button type="submit">添加</button>
-      </form>
-      <p class="hint">只看最近 N 天里：高点到后续低点的最大跌幅（回撤），和低点到后续高点的最大涨幅——不是成立以来的最大回撤。默认列出持仓里的全部基金，自己加的代码存在浏览器本地（localStorage）。</p>
-      <div class="card-body" data-state="loading"><span class="spinner"></span></div>
-    </section>
+        <form id="dd-form" class="watch-form">
+          <input id="dd-input" type="text" inputmode="numeric" maxlength="6"
+                 placeholder="再加一只：输入 6 位基金代码，如 161725" autocomplete="off">
+          <button type="submit">添加</button>
+        </form>
+        <p class="hint">只看最近 N 天里：高点到后续低点的最大跌幅（回撤），和低点到后续高点的最大涨幅——不是成立以来的最大回撤。默认列出持仓里的全部基金，自己加的代码存在浏览器本地（localStorage）。</p>
+        <div class="card-body" data-state="loading"><span class="spinner"></span></div>
+      </section>
 
-    <section class="card card-wide" id="card-index">
-      <h2>大盘指数</h2>
-      <div class="card-body" data-state="loading"><span class="spinner"></span></div>
-    </section>
+      <section class="card card-wide" id="card-index">
+        <h2>大盘指数</h2>
+        <div class="card-body" data-state="loading"><span class="spinner"></span></div>
+      </section>
 
-    <section class="card" id="card-fx">
-      <h2>外汇 · 贵金属</h2>
-      <div class="card-body" data-state="loading"><span class="spinner"></span></div>
-    </section>
+      <section class="card" id="card-fx">
+        <h2>外汇 · 贵金属</h2>
+        <div class="card-body" data-state="loading"><span class="spinner"></span></div>
+      </section>
 
-    <section class="card card-wide" id="card-watch">
-      <h2>自选基金 / ETF / 股票</h2>
-      <form id="watch-form" class="watch-form">
-        <input id="watch-input" type="text" inputmode="numeric" maxlength="6"
-               placeholder="输入 6 位代码，如 161725、510300、600519" autocomplete="off">
-        <button type="submit">添加</button>
-      </form>
-      <p class="hint">场内品种实时价，代码保存在浏览器本地（localStorage）。示例：161725 白酒基金、510300 沪深300ETF、600519 贵州茅台</p>
-      <div class="card-body" data-state="loading"><span class="spinner"></span></div>
-    </section>
+      <section class="card card-wide" id="card-watch">
+        <h2>自选基金 / ETF / 股票</h2>
+        <form id="watch-form" class="watch-form">
+          <input id="watch-input" type="text" inputmode="numeric" maxlength="6"
+                 placeholder="输入 6 位代码，如 161725、510300、600519" autocomplete="off">
+          <button type="submit">添加</button>
+        </form>
+        <p class="hint">场内品种实时价，代码保存在浏览器本地（localStorage）。示例：161725 白酒基金、510300 沪深300ETF、600519 贵州茅台</p>
+        <div class="card-body" data-state="loading"><span class="spinner"></span></div>
+      </section>
 
-    <section class="card card-placeholder">
-      <h2>收支记录</h2>
-      <div class="placeholder-body">
-        <div class="placeholder-icon">🧾</div>
-        <p>月度收支 / 储蓄率<br><small>模块占位，待接入个人记账数据</small></p>
-      </div>
-    </section>
-  </main>
+      <section class="card card-placeholder" id="card-ledger">
+        <h2>收支记录</h2>
+        <div class="placeholder-body">
+          <div class="placeholder-icon">🧾</div>
+          <p>月度收支 / 储蓄率<br><small>模块占位，待接入个人记账数据</small></p>
+        </div>
+      </section>
+    </main>
 
-  <footer>
-    <p>数据来源：腾讯财经公开行情接口，仅供个人参考，不构成投资建议。</p>
-  </footer>
+    <footer>
+      <p>数据来源：腾讯财经公开行情接口，仅供个人参考，不构成投资建议。</p>
+    </footer>
+  </div>
 
-  <script src="js/nav-math.js?v=2026-11-16a"></script>
-  <script src="js/limit-check.js?v=2026-11-16a"></script>
-  <script src="js/app.js?v=2026-11-16a"></script>
+  <script src="js/nav-math.js?v=2026-12-05a"></script>
+  <script src="js/limit-check.js?v=2026-12-05a"></script>
+  <script src="js/sidenav.js?v=2026-12-05a"></script>
+  <script src="js/app.js?v=2026-12-05a"></script>
 </body>
 </html>
