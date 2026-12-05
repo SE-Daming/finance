@@ -3,6 +3,8 @@
 个人理财数据看板（占位骨架版），部署于 GitHub Pages：
 <https://se-daming.github.io/finance/>
 
+各版改了什么、对应哪个 tag，见 [CHANGELOG.md](CHANGELOG.md)。
+
 ## 功能
 
 - **左侧导航**：固定一列目录，标出当前所在的区块（[js/sidenav.js](js/sidenav.js)）。宽度 ≤1100px 时整列收起，页面按原样单列滚动——手机上不会为它多让出一指宽，也免得压住长表的吸顶表头
@@ -168,6 +170,80 @@ node tools/update-limits.mjs
 **超出上限**（计划金额 > 单日上限，当期整个作废）、**顶格**（正好等于上限，一点余量都没有）。
 限购失败是**静默**的：App 里计划状态照旧显示「正常」，钱一分没买——这就是这块存在的理由。
 
+## 跌幅告警怎么配
+
+某只基金近 N 天跌幅超过你设的数，就往 QQ 邮箱发一封信（可选再加 webhook）。
+
+**阈值写在 [data/alerts.json](data/alerts.json)，改文件即改规则**，不用碰代码：
+
+```json
+{
+  "window": 30,          // 窗口天数（自然日）
+  "step": 2,             // 再跌深几个百分点才重复提醒
+  "rules": [
+    { "code": "*", "dropPct": 10 },        // 全部持仓的默认阈值
+    { "code": "016665", "dropPct": 20 },   // 这一只单独设，会顶掉 "*"
+    { "code": "008164", "dropPct": 4 }     // 低波那只用更紧的阈值
+  ]
+}
+```
+
+**一只基金只按一条规则算**：写了具体代码就用它的阈值，没写才落到 `"*"`。两条叠着算的话，
+同一只基金会收到两封说同一件事的信。`dropPct` 是百分数，写 10 就是跌 10%。
+
+本地跑一次（只算不发、不写状态，用来调阈值）：
+
+```bash
+node tools/check-alerts.mjs --dry-run
+```
+
+真要发就 `node tools/check-alerts.mjs`，需要三个环境变量：
+
+| 变量 | 是什么 |
+| --- | --- |
+| `QQ_SMTP_USER` | 发件 QQ 邮箱，如 `123456@qq.com` |
+| `QQ_SMTP_PASS` | QQ 邮箱的 **SMTP 授权码**（在「设置 → 账户 → POP3/SMTP 服务」里生成），不是登录密码 |
+| `ALERT_TO` | 收件地址，多个用逗号分隔（全角逗号也认）。**必填**，留空就不发信，只在日志里打一行提示；也可以填在 `alerts.json` 的 `notify.email.to`，但密钥优先级更高 |
+
+授权码填错会一直 `535 认证失败`，先用 `node tools/check-alerts.mjs --mail-test` 单独验证通道。
+
+### 什么时候跑
+
+[.github/workflows/alerts.yml](.github/workflows/alerts.yml) 在每个**工作日北京时间 22:10**
+（UTC `10 14 * * 1-5`，收盘并公布净值之后）自动跑一次，也可以在 Actions 页面手动点。
+
+它只提交 `data/alert-state.json`。页面**不读**这个文件，所以不需要触发 Pages 重建——
+正好绕开「定时任务推的提交触发不了 `pages-build-deployment`」那个老问题（见上一节）。
+
+**一个已知风险**：Actions 的机器在境外，天天基金接口偶尔对境外 IP 变慢或直接超时。
+真挂了会退非零、Action 标红，不会伪装成「今天没告警」。如果长期不通，把同一条命令放进
+本机计划任务（Windows「任务计划程序」，周一到周五 22:10 跑 `node tools/check-alerts.mjs`）即可，
+脚本不依赖 Actions。
+
+### 为什么要有状态文件，为什么要阶梯
+
+阈值一旦被跌破会连着好几天成立。每天都发，人会先把邮件静音、然后彻底不看，这套东西就废了。
+所以 `data/alert-state.json` 记着「已通知到多深」，只有**再跌深 `step` 个百分点**才重发；
+跌回阈值以内自动清掉，下次重新跌下去照常提醒。
+
+两条边界处理：
+
+- **历史不足窗口的基金跳过**。刚成立 12 天的基金跌 11% 和一只三年的基金跌 11% 不是一回事，
+  混在一起报会高估风险。
+- **拉不到净值就退非零**，Action 标红。否则「接口挂了」和「今天真没告警」在邮件里长得一模一样，
+  你一定会在某个真该收到信的日子发现它其实早就坏了。
+
+### webhook
+
+`notify.webhook` 默认关着。填上 `enabled: true` 和 `url`（或放 `WEBHOOK_URL` secret）就会同时推一份：
+
+| `type` | 对应 |
+| --- | --- |
+| `generic` | 任意 URL，body 是结构化 JSON（基金、跌幅、阈值、高低点日期） |
+| `wecom` | 企业微信 / 群机器人 |
+| `dingtalk` | 钉钉机器人 |
+| `feishu` | 飞书机器人 |
+
 ## 本地运行
 
 ```bash
@@ -184,7 +260,7 @@ npx http-server -p 8080
 | 日 K 收盘价 | `https://web.ifzq.gtimg.cn/appstock/app/fqkline/get?_callback=cb&param=sh000001,day,,,30,qfq` | 页面（迷你走势图） |
 | 交易日历 | 同上（取每行的日期字段，即上证指数的交易日） | 页面、`tools/update-returns.mjs`（推算持仓按它步进） |
 | 场外基金净值 | `https://qt.gtimg.cn/q=jj160213` | 页面（只用来查代码，不取历史） |
-| 基金净值走势 | `https://fund.eastmoney.com/pingzhongdata/160213.js` | 页面（同步净值按钮）、`tools/update-returns.mjs` |
+| 基金净值走势 | `https://fund.eastmoney.com/pingzhongdata/160213.js` | 页面（同步净值按钮）、`tools/update-returns.mjs`、`tools/check-alerts.mjs`（走 `tools/fund-nav.mjs` 共用一份） |
 | 申购状态 / 单日限额 | `https://fundmobapi.eastmoney.com/FundMNewApi/FundMNNBasicInformation?FCODE=160213` | `tools/update-limits.mjs`（**浏览器取不到**：卡短 UA，见「申购限额怎么更新」） |
 | 基金代码搜索 | `https://fundsuggest.eastmoney.com/FundSearch/api/FundSearchAPI.ashx?m=1&key=<name>` | 手工查代码用 |
 

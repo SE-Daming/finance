@@ -14,6 +14,8 @@ import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 
+import { fetchTrendRetry, mapLimit } from './fund-nav.mjs';
+
 const require = createRequire(import.meta.url);
 const NavMath = require('../js/nav-math.js');
 const HT = require('../js/holdings-table.js');
@@ -56,35 +58,8 @@ async function readHoldings() {
 
 /* ---------- 拉净值 ---------- */
 
-function parseTrend(text) {
-  const nameMatch = text.match(/var\s+fS_name\s*=\s*"([^"]*)"/);
-  const trendMatch = text.match(/var\s+Data_netWorthTrend\s*=\s*(\[[\s\S]*?\])\s*;/);
-  if (!trendMatch) throw new Error('没找到净值走势数据');
-  return { name: nameMatch ? nameMatch[1] : '', trend: NavMath.normalizeTrend(JSON.parse(trendMatch[1])) };
-}
-
-async function fetchTrend(code) {
-  const url = `https://fund.eastmoney.com/pingzhongdata/${code}.js`;
-  const res = await fetch(url, { headers: { 'User-Agent': 'Mozilla/5.0' } });
-  if (!res.ok) throw new Error(`HTTP ${res.status}`);
-  return parseTrend(await res.text());
-}
-
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-
-/* 接口偶尔会抖，抖一次就丢一只基金，重试几把 */
-async function fetchTrendRetry(code, tries = 3) {
-  let lastErr;
-  for (let i = 0; i < tries; i++) {
-    try {
-      return await fetchTrend(code);
-    } catch (err) {
-      lastErr = err;
-      if (i < tries - 1) await sleep(800 * (i + 1));
-    }
-  }
-  throw lastErr;
-}
+/* parseTrend / fetchTrend / fetchTrendRetry / mapLimit 都在 tools/fund-nav.mjs，
+ * 和 tools/check-alerts.mjs 共用一份：告警算的跌幅必须和看板显示的一致 */
 
 /* ---------- 拉交易日历 ---------- */
 
@@ -98,19 +73,6 @@ async function fetchTradingDays(code, days) {
   const d = json.data && json.data[code];
   const arr = (d && (d.day || d.qfqday)) || [];
   return arr.map((k) => k[0]);
-}
-
-/* 一次拉几只，别把人家接口打爆 */
-async function mapLimit(items, limit, fn) {
-  const out = new Array(items.length);
-  let next = 0;
-  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, async () => {
-    while (next < items.length) {
-      const i = next++;
-      out[i] = await fn(items[i], i);
-    }
-  }));
-  return out;
 }
 
 /* ---------- 主流程 ---------- */

@@ -1,0 +1,101 @@
+# 跌到阈值就发邮件（可选 webhook）
+#
+# 为什么在 Actions 里跑：这是个纯静态站，没有后端。放在页面里检查只在「你正好打开页面」
+# 那一刻有效，关掉浏览器就什么也盯不到。定时任务不依赖你在不在电脑前。
+#
+# 时间：cron 用的是 UTC，14:10 UTC = 北京时间 22:10，A 股收盘并公布净值之后。
+# 「1-5」是周一到周五，UTC 加 8 小时仍是同一天，所以对应北京时间周一到周五晚上。
+# GitHub 的定时任务高峰期可能延迟十几分钟，对「收盘后看跌幅」没有影响。
+#
+# 密钥都放仓库 Settings → Secrets and variables → Actions：
+#   QQ_SMTP_USER  发件 QQ 邮箱，如 123456@qq.com
+#   QQ_SMTP_PASS  QQ 邮箱的 SMTP 授权码（不是登录密码）
+#   ALERT_TO      收件地址，多个用逗号分隔；留空则不发信，只在日志里提示
+#   WEBHOOK_URL   可选，webhook 地址（alerts.json 里 enabled 为 true 时才用）
+name: 跌幅阈值告警
+
+on:
+  schedule:
+    - cron: '10 14 * * 1-5'
+  # 手动触发必须能选模式：定时任务一跑就是「真发信」，第一次接通道时
+  # 只想验邮箱通不通，不想同时收到一封 19 只基金的长信。
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: 'check=正常检查并发信 / mail-test=只发一封测试信 / dry-run=只算不发'
+        type: choice
+        options:
+          - check
+          - mail-test
+          - dry-run
+        default: check
+
+permissions:
+  contents: write
+
+concurrency:
+  group: alerts
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    env:
+      TZ: Asia/Shanghai
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      # 密钥缺了不能绿着过去：脚本发现收件人为空只打一行 ⚠ 就正常退出，
+      # Action 是绿的、邮箱一直空着，这种「配置放错位置」的失败最难发现。
+      # 最常见的错是加到了 Variables 而不是 Secrets——那样这里读到的就是空字符串。
+      - name: 检查密钥是否齐备
+        if: ${{ inputs.mode != 'dry-run' }}
+        env:
+          QQ_SMTP_USER: ${{ secrets.QQ_SMTP_USER }}
+          QQ_SMTP_PASS: ${{ secrets.QQ_SMTP_PASS }}
+          ALERT_TO: ${{ secrets.ALERT_TO }}
+        run: |
+          miss=0
+          for name in QQ_SMTP_USER QQ_SMTP_PASS ALERT_TO; do
+            if [ -n "$(printenv "$name")" ]; then
+              echo "· $name 已配置"
+            else
+              echo "::error::$name 未配置 —— 如果你确认加过，检查是不是加到了 Variables 而不是 Secrets"
+              miss=1
+            fi
+          done
+          exit $miss
+
+      - name: 检查跌幅阈值
+        env:
+          MODE: ${{ inputs.mode }}
+          QQ_SMTP_USER: ${{ secrets.QQ_SMTP_USER }}
+          QQ_SMTP_PASS: ${{ secrets.QQ_SMTP_PASS }}
+          ALERT_TO: ${{ secrets.ALERT_TO }}
+          WEBHOOK_URL: ${{ secrets.WEBHOOK_URL }}
+        run: |
+          case "${MODE:-check}" in
+            mail-test) node tools/check-alerts.mjs --mail-test ;;
+            dry-run)   node tools/check-alerts.mjs --dry-run ;;
+            *)         node tools/check-alerts.mjs ;;
+          esac
+
+      # 状态文件记着「已经通知到多深」，不提交回去的话下次运行又会从头报一遍。
+      # 用 always() 是为了即使上一步因某只基金拉不到而标红，已经把信发出去的记录也别丢。
+      - name: 提交告警状态
+        if: always()
+        run: |
+          if git diff --quiet -- data/alert-state.json; then
+            echo "状态没变化，不提交"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add data/alert-state.json
+          git commit -m "chore(alerts): 记录本次已通知的跌幅 [skip ci]"
+          git pull --rebase --autostash
+          git push
