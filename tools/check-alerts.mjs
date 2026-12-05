@@ -131,7 +131,15 @@ function resolveTargets(cfg, holdingCodes, catOf) {
 async function readState() {
   try {
     const s = JSON.parse((await readFile(STATE, 'utf8')).replace(/^\uFEFF/, ''));
-    return { updatedAt: s.updatedAt || null, rules: s.rules || {} };
+    /* 旧格式的键是 code|window|dropPct（没有方向），在新规则下永远匹配不上。
+     * 留着只会让状态文件里堆一堆看不懂的行，读的时候就丢掉，
+     * 下次写回自然把它们清理掉 */
+    const rules = {};
+    for (const [k, v] of Object.entries(s.rules || {})) {
+      const p = k.split('|');
+      if (p.length === 4 && (p[2] === 'down' || p[2] === 'up')) rules[k] = v;
+    }
+    return { updatedAt: s.updatedAt || null, rules };
   } catch {
     /* 状态文件坏了就当空的：宁可多报一次，也不能因为读不出来就静默不再报 */
     return { updatedAt: null, rules: {} };
