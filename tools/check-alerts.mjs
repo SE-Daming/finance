@@ -1,4 +1,8 @@
-/* 阈值告警 —— 区间跌幅超过设定值就发邮件（可选 webhook）
+/* 阈值告警 —— 区间涨跌幅超过设定值就发邮件（可选 webhook）
+ *
+ * 涨跌两个方向对称：`dropPct` 管跌，`risePct` 管涨，各自配阈值、各自记状态。
+ * 不是把跌幅取反——「低点 → 之后的高点」的涨幅（mru）和「跌幅取负」在窗口里
+ * 先跌后涨的曲线上完全是两个数。
  *
  * 用法：
  *   node tools/check-alerts.mjs                正常跑一遍（命中就发信）
@@ -8,7 +12,7 @@
  *
  * 为什么要一个状态文件：定时任务每个交易日都跑，条件一旦成立会连着好几天成立。
  * 每次重发就是刷屏，人会先把通知静音、然后彻底不看。所以记下「上次通知到多深」，
- * 只有**继续跌深了 step 个百分点**才再发；跌回阈值以内就清掉，下次重新跌下去再报。
+ * 只有**继续朝同方向再走 step 个百分点**才再发；回到阈值以内就清掉，下次重新越线再报。
  *
  * 配置在 data/alerts.json，状态在 data/alert-state.json（由 Action 自动提交回仓库）。
  */
@@ -37,6 +41,10 @@ const FLAG = (name) => argv.includes('--' + name);
 
 const pct = (v) => (v == null ? '—' : (v > 0 ? '+' : '') + v.toFixed(2) + '%');
 const dropPct = (v) => '-' + (v * 100).toFixed(2) + '%';
+const upPct = (v) => '+' + (v * 100).toFixed(2) + '%';
+const DIR = { down: { word: '跌', color: '#199e4a' }, up: { word: '涨', color: '#c62828' } };
+/* 状态里存百分数、保留两位，比较时不会被浮点尾巴恶心到 */
+const round2 = (ratio) => Math.round(ratio * 10000) / 100;
 
 /* 等宽终端里中文占两格，String.padStart 只数字符数，一排中文名字下来列就歪了。
  * 自己按显示宽度补空格，表格才对得齐。 */
@@ -74,7 +82,15 @@ async function readConfig() {
 
   for (const r of cfg.rules) {
     if (!r.code) throw new Error('每条规则都要有 code（具体 6 位代码，或 "*" 表示全部持仓）');
-    if (!(Number(r.dropPct) > 0)) throw new Error(`规则 ${r.code} 的 dropPct 必须是正数`);
+    /* 涨跌两个方向都是可选的，但至少得给一个——否则这条规则等于什么也没配，
+     * 留在文件里只会让人以为「配了却没生效」 */
+    const down = Number(r.dropPct) || 0;
+    const up = Number(r.risePct) || 0;
+    if (!(down > 0) && !(up > 0)) {
+      throw new Error(`规则 ${r.code} 至少要配一个正数阈值：dropPct（跌）或 risePct（涨）`);
+    }
+    if (r.dropPct != null && !(down > 0)) throw new Error(`规则 ${r.code} 的 dropPct 必须是正数`);
+    if (r.risePct != null && !(up > 0)) throw new Error(`规则 ${r.code} 的 risePct 必须是正数`);
   }
   return { window, step, rules: cfg.rules, notify: cfg.notify || {} };
 }
@@ -95,11 +111,15 @@ function resolveTargets(cfg, holdingCodes, catOf) {
   for (const code of codes) {
     const rule = specific.get(code) || fallback;
     if (!rule) continue;
+    const down = Number(rule.dropPct) || 0;
+    const up = Number(rule.risePct) || 0;
     out.push({
       code,
       cat: catOf[code] || '',
       window: Number(rule.window) > 0 ? Number(rule.window) : cfg.window,
-      dropPct: Number(rule.dropPct),
+      /* 0 / 不填 = 这个方向不盯 */
+      dropPct: down > 0 ? down : null,
+      risePct: up > 0 ? up : null,
       inHoldings: holdingCodes.includes(code),
     });
   }
@@ -118,8 +138,9 @@ async function readState() {
   }
 }
 
-/* 键里带上阈值和窗口：改了阈值，旧记录不该再压着新规则不说话 */
-const stateKey = (t) => `${t.code}|${t.window}|${t.dropPct}`;
+/* 键里带上方向、阈值和窗口：涨和跌是两件事，各自记各自的进度；
+ * 改了阈值，旧记录也不该再压着新规则不说话 */
+const stateKey = (code, window, dir, threshold) => `${code}|${window}|${dir}|${threshold}`;
 
 /* 从环境变量取字符串，顺手去掉首尾空白。
  *
@@ -143,19 +164,44 @@ function smtpOpts() {
 /* ---------- 发信 ---------- */
 
 function buildContent(fired, skipped, meta) {
-  const n = fired.length;
-  const title = n === 1
-    ? `⚠️ ${fired[0].name} 近 ${fired[0].window} 天跌 ${Math.abs(fired[0].dropPct * 100).toFixed(2)}%`
-    : `⚠️ ${n} 只基金跌幅超过阈值`;
+  const n = fired.length;                       /* 信号条数：一只基金可能涨跌各一条 */
+  const nFunds = new Set(fired.map((x) => x.code)).size;
+  const nDown = fired.filter((x) => x.dir === 'down').length;
+  const nUp = n - nDown;
+
+  let title;
+  if (n === 1) {
+    const x = fired[0];
+    title = `⚠️ ${x.name} 近 ${x.window} 天${DIR[x.dir].word} ${(x.value * 100).toFixed(2)}%`;
+  } else if (!nUp) {
+    title = `⚠️ ${nFunds} 只基金近 ${meta.window} 天跌超阈值`;
+  } else if (!nDown) {
+    title = `⚠️ ${nFunds} 只基金近 ${meta.window} 天涨超阈值`;
+  } else {
+    title = `⚠️ ${nFunds} 只基金触及阈值（跌 ${nDown} / 涨 ${nUp} 条信号）`;
+  }
+
+  /* 跌的排前面、幅度大的排前面：一眼先看到最难受的那几只 */
+  const sorted = fired.slice().sort((a, b) => {
+    if (a.dir !== b.dir) return a.dir === 'down' ? -1 : 1;
+    return b.value - a.value;
+  });
+
+  const segText = (x) => x.dir === 'down'
+    ? `高点 ${x.from || '—'} → 低点 ${x.to || '—'}`
+    : `低点 ${x.from || '—'} → 高点 ${x.to || '—'}`;
 
   const lines = [
     `窗口：最近 ${meta.window} 天（按复权净值，含分红再投）`,
     `数据截至：${meta.asOf || '—'}`,
+    `阈值：${meta.ruleText}`,
     '',
-    ...fired.map((x) => [
+    ...sorted.map((x) => [
       `${x.cat ? x.cat + '｜' : ''}${x.name}（${x.code}）`,
-      `  跌幅 ${dropPct(x.mdd)}  阈值 -${x.threshold.toFixed(2)}%  超出 ${(x.mdd * 100 - x.threshold).toFixed(2)} 个百分点`,
-      `  高点 ${x.peakDate || '—'} → 低点 ${x.troughDate || '—'}`,
+      `  ${DIR[x.dir].word}幅 ${x.dir === 'down' ? dropPct(x.value) : upPct(x.value)}` +
+        `  阈值 ${x.dir === 'down' ? '-' : '+'}${x.threshold.toFixed(2)}%` +
+        `  超出 ${(x.value * 100 - x.threshold).toFixed(2)} 个百分点`,
+      `  ${segText(x)}`,
       `  同期首尾涨跌 ${pct(x.ret == null ? null : x.ret * 100)}`,
     ].join('\n')),
   ];
@@ -166,28 +212,36 @@ function buildContent(fired, skipped, meta) {
   }
   lines.push('', '阈值配置：data/alerts.json　状态：data/alert-state.json', '仅供个人参考，不构成投资建议。');
 
-  const rows = fired.map((x) => `
+  const rows = sorted.map((x) => {
+    const d = DIR[x.dir];
+    const mag = x.dir === 'down' ? dropPct(x.value) : upPct(x.value);
+    return `
       <tr>
         <td style="padding:8px 10px;border-bottom:1px solid #eee;color:#666">${esc(x.cat)}</td>
         <td style="padding:8px 10px;border-bottom:1px solid #eee">${esc(x.name)}</td>
         <td style="padding:8px 10px;border-bottom:1px solid #eee;color:#666">${esc(x.code)}</td>
-        <td style="padding:8px 10px;border-bottom:1px solid #eee;color:#199e4a;font-weight:700;text-align:right">${dropPct(x.mdd)}</td>
-        <td style="padding:8px 10px;border-bottom:1px solid #eee;text-align:right">-${x.threshold.toFixed(2)}%</td>
-        <td style="padding:8px 10px;border-bottom:1px solid #eee;color:#666;white-space:nowrap">${x.peakDate || '—'} → ${x.troughDate || '—'}</td>
+        <td style="padding:8px 10px;border-bottom:1px solid #eee;color:${d.color};font-weight:700">${d.word}</td>
+        <td style="padding:8px 10px;border-bottom:1px solid #eee;color:${d.color};font-weight:700;text-align:right">${mag}</td>
+        <td style="padding:8px 10px;border-bottom:1px solid #eee;text-align:right">${x.dir === 'down' ? '-' : '+'}${x.threshold.toFixed(2)}%</td>
+        <td style="padding:8px 10px;border-bottom:1px solid #eee;color:#666;white-space:nowrap">${esc((x.from || '—') + ' → ' + (x.to || '—'))}</td>
         <td style="padding:8px 10px;border-bottom:1px solid #eee;text-align:right">${pct(x.ret == null ? null : x.ret * 100)}</td>
-      </tr>`).join('');
+      </tr>`;
+  }).join('');
+
+  const summary = [nDown ? `跌 ${nDown}` : '', nUp ? `涨 ${nUp}` : ''].filter(Boolean).join(' ／ ');
 
   const html = `<div style="font-family:-apple-system,'PingFang SC','Microsoft YaHei',sans-serif;color:#222;font-size:14px">
-  <p style="margin:0 0 12px">最近 <b>${meta.window}</b> 天里，有 <b>${n}</b> 只跌破了阈值（数据截至 ${esc(meta.asOf || '—')}）。</p>
-  <table style="border-collapse:collapse;width:100%;max-width:760px;font-size:13px">
+  <p style="margin:0 0 12px">最近 <b>${meta.window}</b> 天里，有 <b>${nFunds}</b> 只基金触及阈值（共 ${n} 条信号：${esc(summary)}，数据截至 ${esc(meta.asOf || '—')}）。</p>
+  <table style="border-collapse:collapse;width:100%;max-width:780px;font-size:13px">
     <thead>
       <tr style="background:#f6f8fa;color:#555">
         <th style="padding:8px 10px;text-align:left;border-bottom:1px solid #ddd">类别</th>
         <th style="padding:8px 10px;text-align:left;border-bottom:1px solid #ddd">基金</th>
         <th style="padding:8px 10px;text-align:left;border-bottom:1px solid #ddd">代码</th>
-        <th style="padding:8px 10px;text-align:right;border-bottom:1px solid #ddd">窗口跌幅</th>
+        <th style="padding:8px 10px;text-align:left;border-bottom:1px solid #ddd">方向</th>
+        <th style="padding:8px 10px;text-align:right;border-bottom:1px solid #ddd">幅度</th>
         <th style="padding:8px 10px;text-align:right;border-bottom:1px solid #ddd">阈值</th>
-        <th style="padding:8px 10px;text-align:left;border-bottom:1px solid #ddd">高 → 低</th>
+        <th style="padding:8px 10px;text-align:left;border-bottom:1px solid #ddd">区间</th>
         <th style="padding:8px 10px;text-align:right;border-bottom:1px solid #ddd">同期涨跌</th>
       </tr>
     </thead>
@@ -195,8 +249,9 @@ function buildContent(fired, skipped, meta) {
     </tbody>
   </table>
   ${skipped.length ? `<p style="color:#888;margin:12px 0 0">另有 ${skipped.length} 只历史不足 ${meta.window} 天，窗口没铺满，本次跳过。</p>` : ''}
-  <p style="color:#888;margin:16px 0 0;font-size:12px">跌幅按复权净值算（含分红再投），和看板「区间最大跌幅」同一口径。<br>
-  再跌深 ${meta.step} 个百分点才会重复提醒；跌回阈值以内会自动重置。<br>
+  <p style="color:#888;margin:16px 0 0;font-size:12px">涨跌幅都按<b>复权净值</b>算（含分红再投），和看板「区间最大跌幅 / 涨幅」同一口径。<br>
+  「跌」是窗口内高点→之后低点，「涨」是低点→之后高点，两段互不相同。<br>
+  朝同方向再走 ${meta.step} 个百分点才会重复提醒；回到阈值以内会自动重置。<br>
   阈值在 data/alerts.json 里改。仅供个人参考，不构成投资建议。</p>
 </div>`;
 
@@ -303,7 +358,16 @@ if (FLAG('mail-test')) {
 const targets = resolveTargets(cfg, holdingCodes, catOf);
 const state = await readState();
 
-console.log(`阈值告警检查：${targets.length} 只基金，窗口 ${cfg.window} 天，阶梯 ${cfg.step} 个点${dryRun ? '（dry-run，不发信）' : ''}`);
+/* 阈值摘要：多数时候全部持仓共用一条 "*" 规则，但允许单只不同，
+ * 所以这里列的是「实际用到的阈值集合」而不是配置里第一条 */
+const thrSet = [];
+for (const t of targets) {
+  if (t.dropPct && !thrSet.includes('跌 ' + t.dropPct + '%')) thrSet.push('跌 ' + t.dropPct + '%');
+  if (t.risePct && !thrSet.includes('涨 ' + t.risePct + '%')) thrSet.push('涨 ' + t.risePct + '%');
+}
+const ruleText = thrSet.join(' / ') || '未配置';
+
+console.log(`阈值告警检查：${targets.length} 只基金，窗口 ${cfg.window} 天，阈值 ${ruleText}，阶梯 ${cfg.step} 个点${dryRun ? '（dry-run，不发信）' : ''}`);
 
 const fetched = await mapLimit(targets, 5, async (t) => {
   try {
@@ -315,9 +379,9 @@ const fetched = await mapLimit(targets, 5, async (t) => {
 });
 
 const errors = fetched.filter((f) => f.error);
-const fired = [];
+const fired = [];      /* 一条 = 一次触发（基金 × 方向），同一只基金可能涨跌各来一条 */
 const skipped = [];
-const quiet = [];
+const funds = [];      /* 一只基金一行，供控制台表格用 */
 let asOf = null;
 
 for (const f of fetched) {
@@ -330,21 +394,6 @@ for (const f of fetched) {
   const navDate = series.length ? series[series.length - 1][0] : null;
   if (!asOf || (navDate && navDate > asOf)) asOf = navDate;
 
-  /* 这些字段两个分支都要带上：日志表里高低点日期不管是触发还是没触发都得有值，
-   * 只在触发分支里带上，没触发的行就会显示成「— → —」，看着像算不出来 */
-  const base = {
-    code: f.code,
-    name: f.name || f.code,
-    cat: f.cat,
-    window: f.window,
-    threshold: f.dropPct,
-    mdd: d.mdd,
-    peakDate: d.peakDate,
-    troughDate: d.troughDate,
-    ret: d.ret,
-    navDate,
-  };
-
   /* 新基金窗口没铺满：按它仅有那几天算出来的跌幅和老基金不可比，
    * 一只刚成立 12 天的基金跌 11% 和一只三年的基金跌 11% 不是一回事，别混着报 */
   if (!d.enough) {
@@ -352,47 +401,106 @@ for (const f of fetched) {
     continue;
   }
 
-  const cur = Math.round(d.mdd * 10000) / 100;
-  const key = stateKey(f);
-  const prev = state.rules[key];
+  const fund = {
+    code: f.code,
+    name: f.name || f.code,
+    cat: f.cat,
+    window: f.window,
+    ret: d.ret,
+    navDate,
+    mdd: d.mdd,
+    mru: d.mru,
+    downThr: f.dropPct,
+    upThr: f.risePct,
+    sigs: [],
+  };
 
-  if (cur < f.dropPct) {
-    /* 回到阈值以内：清掉记录，下次重新跌破时才会再报一次 */
-    if (prev) delete state.rules[key];
-    quiet.push(base);
-    continue;
+  /* 两个方向各自独立判断。同一只基金完全可能又跌超又涨超——窗口里先跌 8% 再涨 7%，
+   * 两段都成立，两件事都得说，不能因为「已经报过跌的」就把涨的吞掉 */
+  const sides = [];
+  if (f.dropPct) {
+    sides.push({ dir: 'down', value: d.mdd, threshold: f.dropPct, from: d.peakDate, to: d.troughDate });
+  }
+  if (f.risePct) {
+    sides.push({ dir: 'up', value: d.mru, threshold: f.risePct, from: d.runLowDate, to: d.runHighDate });
   }
 
-  const deepened = !prev || force || cur >= prev.lastPct + cfg.step;
-  if (!deepened) {
-    quiet.push({ ...base, held: true, lastPct: prev.lastPct });
-    continue;
+  for (const s of sides) {
+    const cur = round2(s.value);
+    const key = stateKey(f.code, f.window, s.dir, s.threshold);
+    const prev = state.rules[key];
+
+    if (cur < s.threshold) {
+      /* 回到阈值以内：清掉记录，下次重新越线时才会再报一次 */
+      if (prev) delete state.rules[key];
+      fund.sigs.push({ ...s, cur, st: 'quiet' });
+      continue;
+    }
+
+    const again = !prev || force || cur >= prev.lastPct + cfg.step;
+    if (!again) {
+      fund.sigs.push({ ...s, cur, st: 'held', lastPct: prev.lastPct });
+      continue;
+    }
+
+    fund.sigs.push({ ...s, cur, st: 'fire' });
+    fired.push({
+      code: fund.code,
+      name: fund.name,
+      cat: fund.cat,
+      window: fund.window,
+      dir: s.dir,
+      value: s.value,
+      threshold: s.threshold,
+      from: s.from,
+      to: s.to,
+      ret: fund.ret,
+      navDate,
+    });
   }
 
-  fired.push(base);
+  funds.push(fund);
 }
 
-/* 结果表：没触发的也打出来，方便看「离阈值还差多少」 */
-const rows = [...quiet, ...fired].sort((a, b) => b.mdd - a.mdd);
+/* 结果表：没触发的也打出来，方便看「离阈值还差多少」。一行一只基金，
+ * 涨跌两个数并排放，命中哪个方向就在状态列标出来 */
+const rows = funds.slice().sort((a, b) => {
+  const fa = a.sigs.filter((s) => s.st === 'fire').length;
+  const fb = b.sigs.filter((s) => s.st === 'fire').length;
+  if (fa !== fb) return fb - fa;
+  return Math.max(b.mdd, b.mru) - Math.max(a.mdd, a.mru);
+});
 const COLS = [
   (s) => padR(s, 8),        // 代码
   (s) => padR(s, 12),       // 类别
-  (s) => padL(s, 10),       // 窗口跌幅
-  (s) => padL(s, 9),        // 阈值
+  (s) => padL(s, 9),        // 窗口跌幅
+  (s) => padL(s, 9),        // 窗口涨幅
+  (s) => padL(s, 9),        // 阈值（跌/涨）
   (s) => padR(s, 9),        // 状态
-  (s) => padR(s, 24),       // 高点 → 低点
+  (s) => padR(s, 24),       // 触发段
 ];
 const line = (cells) => cells.map((v, i) => COLS[i](v)).join('  ');
+const thrText = (f) => [f.downThr ? '-' + f.downThr : '—', f.upThr ? '+' + f.upThr : '—'].join('/');
 
-console.log('\n' + line(['代码', '类别', '窗口跌幅', '阈值', '状态', '高点 → 低点']) + '  基金');
+console.log('\n' + line(['代码', '类别', '窗口跌幅', '窗口涨幅', '阈值', '状态', '触发段']) + '  基金');
 console.log('─'.repeat(112));
-for (const r of rows) {
-  const st = fired.includes(r) ? '★ 已触发' : r.held ? '已通知过' : '—';
+for (const f of rows) {
+  const on = f.sigs.filter((s) => s.st === 'fire');
+  const held = f.sigs.filter((s) => s.st === 'held');
+  const st = on.length
+    ? on.map((s) => '★' + DIR[s.dir].word).join('')
+    : held.length ? '已通知过' : '—';
+  const seg = on[0] || held[0] || f.sigs[0];
   console.log(
     line([
-      r.code, r.cat || '—', dropPct(r.mdd), '-' + r.threshold.toFixed(2) + '%', st,
-      (r.peakDate || '—') + ' → ' + (r.troughDate || '—'),
-    ]) + '  ' + (r.name || '')
+      f.code,
+      f.cat || '—',
+      f.mdd > 0 ? dropPct(f.mdd) : '—',
+      f.mru > 0 ? upPct(f.mru) : '—',
+      thrText(f),
+      st,
+      seg ? (seg.from || '—') + ' → ' + (seg.to || '—') : '— → —',
+    ]) + '  ' + (f.name || '')
   );
 }
 if (skipped.length) {
@@ -405,7 +513,7 @@ if (errors.length) {
 if (!fired.length) {
   console.log(`\n无告警。${asOf ? '数据截至 ' + asOf + '。' : ''}`);
 } else {
-  const content = buildContent(fired, skipped, { window: cfg.window, step: cfg.step, asOf });
+  const content = buildContent(fired, skipped, { window: cfg.window, step: cfg.step, asOf, ruleText });
   console.log(`\n${content.title}`);
   console.log(content.text.split('\n').map((l) => '  ' + l).join('\n'));
 
@@ -447,8 +555,8 @@ if (!fired.length) {
     if (sent.length) {
       const now = new Date().toISOString();
       for (const x of fired) {
-        state.rules[stateKey({ code: x.code, window: x.window, dropPct: x.threshold })] = {
-          lastPct: Math.round(x.mdd * 10000) / 100,
+        state.rules[stateKey(x.code, x.window, x.dir, x.threshold)] = {
+          lastPct: round2(x.value),
           date: now.slice(0, 10),
           navDate: x.navDate,
         };
