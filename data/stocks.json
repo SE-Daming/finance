@@ -1,0 +1,21 @@
+{
+  "说明": "盘中盯盘配置。watch 里每只标的按「当日涨跌幅」（现价 ÷ 昨收 − 1）判断，不是成本价盈亏。股票和场内 ETF/LOF 都行，代码直接写 6 位。risePct / dropPct 是当日涨、跌阈值，不想要哪个方向就不写那个字段。step 是「再走多少个百分点才重复提醒」，不写就用顶层 step。session 是盯盘时间窗（北京时间，交易日），intervalSec 是查询间隔秒数——尾盘 30 分钟按 60 秒跑就是 30 次。价格触达提醒用 priceAbove / priceBelow，和涨跌阈值可以一起用也可以只用一种。",
+  "step": 1,
+  "session": {
+    "start": "14:30",
+    "end": "15:00",
+    "intervalSec": 60
+  },
+  "watch": [
+    {
+      "code": "515450",
+      "name": "红利低波50ETF南方",
+      "risePct": 3,
+      "dropPct": 3
+    }
+  ],
+  "notify": {
+    "email": { "enabled": true },
+    "webhook": { "enabled": false, "type": "generic", "url": "" }
+  }
+}

@@ -11,3 +11,9 @@ Thumbs.db
 
 # 回测抓下来的原始数据（1.5 MB 第三方行情，跑 node tools/backtest-data.mjs 可重建）
 data/backtest/
+
+# 本地跑盘中盯盘用的邮箱授权码，只留在自己机器上
+.env.local
+
+# 盘中盯盘的运行日志（每天一个文件，不进仓库）
+logs/
