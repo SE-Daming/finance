@@ -12,6 +12,7 @@
  *   node tools/stock-watch.mjs               按 data/stocks.json 循环盯到收盘
  *   node tools/stock-watch.mjs --once        只查一次就退出（云函数 / Actions 调用）
  *   node tools/stock-watch.mjs --dry-run     只算不发信（调到阈值了也不发）
+ *   node tools/stock-watch.mjs --mail-test   只发一封测试信，验本机到 QQ 邮箱的通道
  *   node tools/stock-watch.mjs --force       忽略阶梯记忆，每次命中都发
  *   node tools/stock-watch.mjs --code=600519 --interval=30
  *
@@ -59,11 +60,12 @@ const parseHM = (s) => {
 
 /* ---------- 参数 ---------- */
 function parseArgs(argv) {
-  const o = { once: false, dry: false, force: false, code: '', interval: 0, verbose: false, ignoreFresh: false };
+  const o = { once: false, dry: false, force: false, code: '', interval: 0, verbose: false, ignoreFresh: false, mailTest: false };
   for (const a of argv.slice(2)) {
     if (a === '--once') o.once = true;
     else if (a === '--dry-run') o.dry = true;
     else if (a === '--force') o.force = true;
+    else if (a === '--mail-test') o.mailTest = true;
     else if (a === '--ignore-fresh') o.ignoreFresh = true;
     else if (a === '--verbose' || a === '-v') o.verbose = true;
     else if (a.startsWith('--code=')) o.code = a.slice(7).trim();
@@ -490,6 +492,31 @@ async function main() {
   const opts = parseArgs(process.argv);
   await loadDotEnv();
   const cfg = await loadConfig();
+
+  /* --mail-test：只验通道，不碰行情。休市时用 --force 硬发会拿几天前的收盘价编一封
+   * 「跌 3%」出来，收信的人分不清是真事还是测试，所以测试信的内容和告警完全分开。 */
+  if (opts.mailTest) {
+    if (!env('QQ_SMTP_USER') || !env('QQ_SMTP_PASS') || !env('ALERT_TO')) {
+      console.log('✗ .env.local 里的 QQ_SMTP_USER / QQ_SMTP_PASS / ALERT_TO 还没填全，发不了信');
+      process.exitCode = 1;
+      return;
+    }
+    const content = {
+      title: '【理财看板·盘中】邮件通道测试',
+      text: [
+        '收到这封说明本机到 QQ 邮箱的通道配好了，盘中盯盘触发时会用同一条通道发信。',
+        '',
+        '这条不是告警。阈值判断的触发条件与基金告警一致：越线报一次，再走 step 个点才重报。',
+      ].join('\n'),
+      html: `<div style="font-family:-apple-system,'PingFang SC','Microsoft YaHei',sans-serif;color:#222;font-size:14px">
+  <p style="margin:0 0 10px">收到这封说明本机到 QQ 邮箱的通道配好了，盘中盯盘触发时会用同一条通道发信。</p>
+  <p style="margin:0;color:#888;font-size:12px">这条不是告警。仅供个人参考，不构成投资建议。</p>
+</div>`,
+    };
+    const done = await send(content, cfg);
+    console.log(done.length ? `✓ 测试信已发出：${done.join('、')}` : '✗ 没发出去');
+    return;
+  }
 
   /* 命令行覆盖配置，方便临时试一只别的票，不用改文件 */
   if (opts.code) {
