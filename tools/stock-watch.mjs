@@ -297,6 +297,16 @@ const money = (v) => {
 };
 const fixed = (v, n = 2) => (v == null ? '—' : v.toFixed(n));
 
+/* 行情时间要带日期。只写时刻的话，补跑、休市演练、或接口给的是上一交易日快照时，
+ * 收到信的人会默认它是「现在」的价格——这也是最后一次演练暴露出来的问题：正文写着
+ * 16:11:37，其实是 12-04 的收盘快照。日期不是今天就明确标出来。 */
+export function tsText(ms, nowMs) {
+  if (!ms) return '—';
+  const day = dateKey(ms);
+  const same = day === dateKey(nowMs);
+  return `${day.slice(5)} ${hhmmss(ms)}${same ? '' : '（非当日）'}`;
+}
+
 function buildContent(hit, q, ctx) {
   const head = `${q.name} ${q.code}`;
   const d = q.digits || 2;
@@ -320,7 +330,7 @@ function buildContent(hit, q, ctx) {
     ['今日最高 / 最低', `${fixed(q.high, d)} / ${fixed(q.low, d)}`],
     ['今开', fixed(q.open, d)],
     ['成交额', money(q.amount)],
-    ['行情时间', q.ts ? hhmmss(q.ts) : '—'],
+    ['行情时间', tsText(q.ts, ctx.now)],
     ['距收盘', ctx.leftMin > 0 ? `约 ${ctx.leftMin} 分钟` : '已收盘'],
   ];
   if (hit.prev != null) {
@@ -458,7 +468,7 @@ async function cycle(cfg, opts, state, first) {
     console.log(`${hhmmss(now)}  ${code}  ${padName(q.name)}  ${fixed(q.price, q.digits || 2).padStart(8)}  ${pctTxt}  ${thr.padEnd(8)} ${flags}  ${q.ts ? hhmmss(q.ts) : '—'}`);
 
     for (const hit of hits) {
-      const content = buildContent(hit, q, { source, leftMin });
+      const content = buildContent(hit, q, { source, leftMin, now });
       console.log(`\n  ${content.title}`);
       console.log(content.text.split('\n').map((l) => '    ' + l).join('\n'));
       if (opts.dry) {

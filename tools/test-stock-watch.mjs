@@ -6,7 +6,7 @@
  * 也是唯一靠肉眼看不出来的部分——真跑一遍只会看到一个结果，看不出中间那几步该不该报。
  */
 
-import { judge, freshness, windowState } from './stock-watch.mjs';
+import { judge, freshness, windowState, tsText } from './stock-watch.mjs';
 
 let fail = 0;
 const eq = (name, got, want) => {
@@ -49,6 +49,11 @@ const now = Date.parse('2026-12-07T14:35:00+08:00');
 eq('休市判定', freshness({ ts: now - 2 * 86400e3 }, now).why, 'closed');
 eq('滞后判定', freshness({ ts: now - 10 * 60e3 }, now).why, 'stale');
 eq('正常', freshness({ ts: now - 30e3 }, now).ok, true);
+
+/* 行情时间必须能看出是哪天的价。补跑、休市演练、接口返回上一交易日快照时，
+ * 只写 16:11:37 会让人当成「现在的价格」，而它其实是四天前的收盘快照。 */
+eq('行情时间是当天', tsText(Date.parse('2026-12-07T14:35:00+08:00'), Date.parse('2026-12-07T14:36:00+08:00')), '12-07 14:35:00');
+eq('行情时间非当日', tsText(Date.parse('2026-12-04T16:11:37+08:00'), Date.parse('2026-12-07T14:36:00+08:00')), '12-04 16:11:37（非当日）');
 
 /* 时间窗：本地时区各不相同，这里全用带 +08:00 的绝对时间，跑在哪个时区结论都一样。
  * 「after」判错会让盯盘进程到点不退出，白占一晚上；「before」判错会提前开查，拿到昨天的价。 */
